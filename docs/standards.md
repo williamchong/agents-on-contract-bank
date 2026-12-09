@@ -43,7 +43,7 @@ What reading `ERC20uRWA` settled:
 | Token | What may create it | Standard or contract | Library | Notes |
 |---|---|---|---|---|
 | Deposit token | A balanced entry in the general ledger | Written here | | Creation and destruction are open only to the ledger contract |
-| Stablecoin | Conversion from a deposit, within the reserve | `ERC20Collateral`, with the daily counter for the daily issuance cap | Community, main | Refuses issuance above a reported collateral figure, and when that figure is stale |
+| Stablecoin | Conversion from a deposit, within the reserve | `ERC20Collateral` and `ERC20uRWA`, with the daily counter for the daily issuance cap | Community, main | Refuses issuance above a reported collateral figure, and when that figure is stale. The reserve module reports the custodian's confirmed reserve to it; see [open question 33](plan.md#open-questions). Freezes, the allow-list and the pause follow the deposit token's, as the savings shares do. |
 
 Withdrawals and outgoing payments use the same signed authorisation as transfers: the customer authorises a transfer to a bank-owned account, and the ledger destroys the tokens from there.
 
@@ -134,7 +134,7 @@ Not in scope; recorded so the core does not rule it out. The design and the appr
 | `Account`, `MultiSignerERC7913`, `ERC7913WebAuthnVerifier`, `ERC20TransferAuthorization` | Main library, recent additions |
 | `ERC20Collateral`, `ERC20uRWA` with `ERC20Freezable` and `ERC20Restricted`, `RoleAccount`, `SignerAccessManaged` | Community library: less reviewed, may change; pinned by commit, with [compatibility tests](../test/compat/Spike.t.sol) to rerun on any bump |
 
-`ERC20Collateral` compares supply with the reported figure at exactly 100% and takes its freshness window at deployment. The buffer is handled by what the reporting function returns; making the window a governance setting needs a small override.
+`ERC20Collateral` compares supply with the reported figure at exactly 100% and takes its freshness window at deployment. The buffer is handled by what the reporting function returns: the custodian's figure includes it. The stablecoin overrides `liveness` to read a window governance sets, and the check runs after the mint, so a refusal undoes the whole conversion, the deposit tokens destroyed included.
 
 ## Prior art
 

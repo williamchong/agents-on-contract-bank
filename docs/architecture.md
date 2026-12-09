@@ -321,7 +321,7 @@ Some entries move no tokens:
 | Buffer topped up | Settlement account falls, reserve surplus rises |
 | Reserve yield, or bills revalued | Reserve surplus and retained earnings move together |
 | Redemption funds arrive from the custodian | Due from reserve falls, settlement account rises |
-| Excess reserve withdrawn | Reserve surplus falls, settlement account rises |
+| Excess reserve withdrawn | Reserve surplus falls, due from reserve rises; the custodian's return then moves it to the settlement account |
 
 - **Lending guard.** A loan creates money backed by a loan, not by funds received. The ledger is a book of record, so drawdowns are posted only through the lending guard, which refuses one unless both ratios still hold after it; the lending caps are checked when the loan is approved. See [open question 25](plan.md#open-questions).
   - **Capital ratio.** Equity over loans net of the loss allowance, at or above a minimum.
@@ -342,9 +342,9 @@ A separate, optional product. A customer converts part of their deposit balance 
 - **Redemption.** The stablecoin is burned and deposit tokens are created in the same transaction, at par and at once. The ledger records the same amount as due from the reserve, and the custodian returns it to the settlement account under a standing instruction, with no approval needed and never more than was burned. Until it arrives it does not count as liquid. Cash or a payment out from there is ordinary banking.
 - **Mint guard.** The token refuses any issuance that would take supply above the reserve the custodian last confirmed in a signed statement, and refuses all issuance when that confirmation is stale. The guard enforces consistency with the custodian's figure; the custodian is trusted for the figure itself.
 - **Buffer.** The bank funds a buffer above full backing from its own money. The reserve is valued conservatively, and the buffer absorbs price movements in the bills. The general ledger carries it as the reserve surplus.
-- **Funds in transit.** Funds sent to the custodian are not reserve until it confirms them. Conversions are therefore issued against the buffer, and the confirmation restores it. If funds in transit would exceed the buffer, further conversions are refused until a confirmation arrives.
-- **Reconciliation.** Operations update the recorded reserve as they happen. The custodian publishes a signed statement of what it holds; finance reconciles the two. A mismatch is an incident.
-- **Excess only.** Apart from funds released by redemptions, the bank may take reserve assets back only above its target level, by a governance decision.
+- **Funds in transit.** Funds sent to the custodian are not reserve until it confirms them. Conversions are therefore issued against the buffer, and the confirmation restores it. If funds in transit would exceed the buffer, further conversions are refused until a confirmation arrives. It is the mint guard's own check: the headroom the last confirmation left is the buffer, so no second counter is kept. See [open question 33](plan.md#open-questions).
+- **Reconciliation.** Operations update the recorded reserve as they happen. The custodian publishes a signed statement of what it holds, which is compared on chain with the reserve recorded at its date; finance reports a mismatch as an incident.
+- **Excess only.** Apart from funds released by redemptions, the bank may take reserve assets back only above its target level, by a governance decision. The custodian returns them as it returns a redemption's, through funds due from the reserve.
 - **No interest.** The token pays nothing. All reserve yield belongs to the bank.
 - **Frozen tokens stay backed.** Freezing restricts movement; it does not reduce the reserve. A frozen holder's redemption is shown as held, with the reason, not silently delayed.
 

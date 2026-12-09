@@ -70,12 +70,12 @@ Each role the contracts check is a number in the access manager. Contracts, test
 | 20 | ATM | Machine | IT security, with a supervisor's approval |
 | 21 | Scheduler | Machine | Governance |
 | 30 | Ledger: create and destroy deposit tokens | General ledger | Governance, at deployment or upgrade |
-| 31 | Bookkeeper: post entries | Operations, payments, savings and lending modules, and the lending guard | Governance, at deployment or upgrade |
+| 31 | Bookkeeper: post entries | Operations, payments, savings, lending and stablecoin reserve modules, the securities sales module, and the lending guard | Governance, at deployment or upgrade |
 | 32 | Enforcer: force a transfer | Assisted operations, cash (withdrawals at the counter on paper), own-account transfer and dispute reversal modules | Governance, at deployment or upgrade |
 | 33 | Freezer: set frozen amounts | Hold register | Governance, at deployment or upgrade |
-| 34 | Issuer: create and destroy stablecoin | Conversion module | Governance, at deployment or upgrade |
+| 34 | Issuer: create and destroy stablecoin, and report the confirmed reserve to its mint guard | Stablecoin reserve module | Governance, at deployment or upgrade |
 | 35 | Staff admin: grant and revoke staff and machine roles | Staff roles module | Governance, at deployment or upgrade |
-| 36 | Limit keeper: count a customer's movements against their daily limits | Deposit token and payments module | Governance, at deployment or upgrade |
+| 36 | Limit keeper: count a customer's movements against their daily limits | Deposit token, stablecoin and payments module | Governance, at deployment or upgrade |
 | 37 | Dispute holder: place and lift the holds of disputes | Dispute reversal module | Governance, at deployment or upgrade |
 | 38 | Payment originator: order a payment out in a customer's name, with money the module holds for them | Assisted operations module | Governance, at deployment or upgrade |
 | 39 | Lender: draw an accepted loan down through the lending guard | Loans module | Governance, at deployment or upgrade |
@@ -131,6 +131,8 @@ Every amount and waiting period the matrix below refers to, in Hong Kong dollars
 | Arrears and default | Arrears from the first missed instalment, default at the third | Loan status | Ninety days past due, as HKFRS 9 presumes default; see [HKMA mapping](hkma-mapping.md#prudential-rules) |
 | Loss allowance rates | 1% performing, 10% in arrears, 60% in default | Loans outstanding by status | Illustrative rates for unsecured lending |
 | Daily issuance cap | 1,000,000 per day | Stablecoin issued in all | Demo value |
+| Reserve buffer target | 200,000 | The bank's own money in the reserve above the stablecoin outstanding; treasury tops up to it, and governance may withdraw only above it | Demo value; see [open question 35](plan.md#open-questions) |
+| Reserve statement maximum age | 2 days locally, 10 minutes on Base Sepolia | The custodian's confirmed reserve: older than this, all issuance stops | Demo value; a statement arrives each day, so one may be missed. Base Sepolia's clock cannot be moved, so the custodian silent scenario waits it out in real time |
 | Governance signatures | 3 of the 4 governance signers | Every governance decision | Demo value |
 | Governance time lock | 2 days locally, 10 minutes on Base Sepolia | Every governance decision, after its signatures | Demo value; Base Sepolia's clock cannot be moved, see [open question 11](plan.md#open-questions) |
 
