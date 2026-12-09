@@ -57,6 +57,8 @@ export const sources: Record<string, { name: string; url: string }> = {
   savings: core('Savings'),
   orders: core('StandingOrders'),
   sales: core('SecuritiesSales'),
+  stablecoin: core('Stablecoin'),
+  reserve: core('StablecoinReserve'),
   officers: account,
   account,
   manager: { name: 'AccessManager', url: `${OZ}/access/manager/AccessManager.sol` },
@@ -116,9 +118,20 @@ const buildingInfo: Record<BuildingId, Omit<Entity, 'id' | 'kind' | 'title'>> = 
     contracts: ['cash', 'account'],
   },
   custodian: {
-    concept: 'Holds the bank’s liquid securities, the assets it can sell quickly to meet withdrawals.',
-    can: ['Confirm holdings', 'Report yield', 'Settle a sale of securities delivery against payment, and confirm it'],
-    contracts: ['ledger', 'attestations', 'sales'],
+    concept: 'Holds the bank’s liquid securities, the assets it can sell quickly to meet withdrawals, and apart from them the stablecoin reserve.',
+    can: ['Confirm holdings', 'Report yield', 'Settle a sale of securities delivery against payment, and confirm it', 'Confirm the stablecoin reserve and return what redemptions release'],
+    contracts: ['ledger', 'attestations', 'sales', 'reserve'],
+  },
+  'reserve-vault': {
+    concept:
+      'The stablecoin reserve, held at the custodian apart from the bank’s books. A customer converts deposits to stablecoin and back at par; the stablecoin is issued only within the reserve the custodian last confirmed, and the bank’s own buffer in it covers funds on their way.',
+    can: [
+      'Convert deposits to stablecoin at par, within the confirmed reserve and the daily issuance cap',
+      'Redeem stablecoin to deposits at par, at once',
+      'Refuse all issuance once the custodian’s confirmation is stale',
+      'Take a top-up of the buffer from the settlement account',
+    ],
+    contracts: ['stablecoin', 'reserve'],
   },
   'post-office': {
     concept: 'The payments module. Payments to and from other banks pass through here, queued until the settlement account covers them.',
@@ -165,7 +178,10 @@ const staffInfo: Record<string, { concept: string; can: string[] }> = {
   'back office': { concept: 'Handles exceptions after the counter.', can: ['Handle payment exceptions', 'Reverse disputed operations'] },
   finance: { concept: 'Reconciles the books against outside statements.', can: ['Reconcile the ledger with clearing and custodian statements', 'Record cash counts'] },
   risk: { concept: 'Watches for incidents.', can: ['Pause the system in an incident', 'Advise on limits', 'Propose loss allowance rates for governance to apply'] },
-  treasury: { concept: 'Prices the bank’s products and keeps its money where it is needed.', can: ['Propose savings and loan rates for governance to apply', 'Keep the settlement account funded', 'Instruct a sale of securities for finance to approve'] },
+  treasury: {
+    concept: 'Prices the bank’s products and keeps its money where it is needed.',
+    can: ['Propose savings and loan rates for governance to apply', 'Keep the settlement account funded', 'Instruct a sale of securities for finance to approve', 'Top up the stablecoin reserve buffer'],
+  },
   scheduler: { concept: 'A script, not a person: it says when work is due, and the contracts decide what, to whom and how much.', can: ['Trigger the collection of loan instalments', 'Cannot choose an amount, a party or a date'] },
   support: { concept: 'Helps customers who lose devices or dispute an operation.', can: ['Freeze accounts and revoke devices', 'Open disputes', 'Cannot pay out to others'] },
   'credit officer': { concept: 'Arranges loans at the lending office.', can: ['Propose loans for a supervisor to approve', 'Cancel a loan not yet drawn'] },
@@ -276,6 +292,8 @@ export function concerns(id: EntityId, line: Line, d: Deployment): boolean {
       return line.channel === 'partner'
     case 'lending-office':
       return line.channel === 'lending office' || on('Loans')
+    case 'reserve-vault':
+      return on('StablecoinReserve')
   }
 }
 
@@ -317,6 +335,14 @@ export function figuresOf(id: EntityId, s: BankState | undefined): { label: stri
         { label: 'Loans', value: hkd(s.ledger.Loans) },
         { label: 'Loss allowance', value: hkd(-s.ledger.Allowance) },
       ]
+    case 'reserve-vault':
+      return s.reserve
+        ? [
+            { label: 'Stablecoin outstanding', value: hkd(s.reserve.supply) },
+            { label: 'Reserve recorded', value: hkd(s.reserve.recorded) },
+            { label: 'Confirmed by the custodian', value: hkd(s.reserve.confirmed) },
+          ]
+        : []
   }
   return []
 }

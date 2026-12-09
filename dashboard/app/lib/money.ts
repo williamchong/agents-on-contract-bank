@@ -9,6 +9,14 @@ export const OPENING_SETTLEMENT = 1_000_000n * HKD
 export const MIN_CAPITAL = 8
 export const MIN_LIQUIDITY = 25
 
+// How long ago a block time was, from another, as a statement's age is shown.
+export function age(since: bigint, now: bigint): string {
+  const minutes = Number(now - since) / 60
+  if (minutes < 60) return `${Math.max(0, Math.round(minutes))} min`
+  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h`
+  return `${Math.round(minutes / 1440)} days`
+}
+
 // Cents as Hong Kong dollars, such as HK$2,000, HK$12.50 or −HK$93,000.
 export function hkd(cents: string | bigint | undefined): string {
   if (cents === undefined) return ''

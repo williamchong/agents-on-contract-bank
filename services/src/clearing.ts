@@ -38,6 +38,8 @@ export class Clearing {
   private messages = 0n
   private sequence = 0n
   private syncedTo: bigint
+  // What the bank paid the stablecoin reserve at the custodian, in time order.
+  readonly toReserve: Entry[] = []
 
   private constructor(bank: Bank, openedAt: bigint, block: bigint) {
     this.bank = bank
@@ -64,7 +66,8 @@ export class Clearing {
     return time
   }
 
-  // Takes the payments the bank sent since it last looked, as the clearing system settles them.
+  // Takes the payments the bank sent since it last looked, to other banks and to the stablecoin reserve at the
+  // custodian, as the clearing system settles them.
   async sync(): Promise<void> {
     const client = this.bank.chain.client
     // Read fresh rather than through the client's cached block number, which can trail the chain.
@@ -74,23 +77,27 @@ export class Clearing {
     while (this.syncedTo < toBlock) {
       const fromBlock = this.syncedTo + 1n
       const windowEnd = fromBlock + LOG_WINDOW - 1n < toBlock ? fromBlock + LOG_WINDOW - 1n : toBlock
-      const logs = await client.getContractEvents({
-        address: this.bank.contracts.payments,
-        abi: abiOf('Payments'),
-        eventName: 'PaymentSent',
-        fromBlock,
-        toBlock: windowEnd,
-      })
-      for (const log of logs) {
-        const { timestamp } = await client.getBlock({ blockNumber: log.blockNumber })
-        this.book.push({ time: timestamp, balance: this.balance() - log.args.amount! })
+      const range = { fromBlock, toBlock: windowEnd }
+      const [sent, funded] = await Promise.all([
+        client.getContractEvents({ address: this.bank.contracts.payments, abi: abiOf('Payments'), eventName: 'PaymentSent', ...range }),
+        client.getContractEvents({ address: this.bank.contracts.reserve, abi: abiOf('StablecoinReserve'), eventName: 'ReserveFunded', ...range }),
+      ])
+      // Both kinds leave the settlement account; the funds to the reserve arrive at the custodian too.
+      const logs = [...sent.map((l) => ({ l, reserve: false })), ...funded.map((l) => ({ l, reserve: true }))].sort(
+        (a, b) => Number(a.l.blockNumber - b.l.blockNumber) || a.l.logIndex - b.l.logIndex,
+      )
+      for (const { l, reserve } of logs) {
+        const { timestamp } = await client.getBlock({ blockNumber: l.blockNumber })
+        const amount = l.args.amount!
+        this.book.push({ time: timestamp, balance: this.balance() - amount })
+        if (reserve) this.toReserve.push({ time: timestamp, balance: amount })
       }
       this.syncedTo = windowEnd
     }
   }
 
-  // The cash leg of a sale of the bank's securities the custodian settles: the clearing system credits the
-  // bank's settlement account as the bills are delivered. Returns when it settled.
+  // The cash leg of a sale of the bank's securities the custodian settles, or of reserve the custodian returns:
+  // the clearing system credits the bank's settlement account. Returns when it settled.
   settleDelivery(amount: bigint): Promise<bigint> {
     return this.move(amount)
   }
@@ -194,7 +201,7 @@ const rejectionFields = [
   { name: 'documentHash', type: 'bytes32' },
 ] as const
 
-const statementFields = [
+export const statementFields = [
   { name: 'statementId', type: 'bytes32' },
   { name: 'sequence', type: 'uint256' },
   { name: 'closingBalance', type: 'uint256' },

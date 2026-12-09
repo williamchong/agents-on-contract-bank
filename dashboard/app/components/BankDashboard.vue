@@ -11,7 +11,7 @@ import { explorer, type EntityId } from '~/town/entities'
 // The dashboard in layers, so a newcomer sees the scene and an expert can dig. On top, the bar that drives
 // the run and the invariant strip, whose checks open to say what they mean, and the block, linked to the
 // block explorer. The bank map, with the latest story line as its caption, which opens it, then beside it
-// the scenario card and tabs for the story, what is waiting, the balance sheet and the details of whatever
+// the scenario card and tabs for the story, what is waiting, the balance sheet, the stablecoin reserve and the details of whatever
 // was opened: a place or person on the map, a story line or a check. Details lead on to each other and to
 // the block explorer, with a way back. While an adverse scenario is shown, the tab it concerns comes
 // forward, unless details are open. See docs/architecture.md#dashboard.
@@ -87,6 +87,7 @@ const tabs = computed((): TabsItem[] => [
     badge: waitingCount.value ? { label: waitingCount.value, color: 'warning', variant: 'solid' } : undefined,
   },
   { value: 'balance sheet', label: 'Balance sheet' },
+  { value: 'reserve', label: 'Reserve' },
   { value: 'details', label: 'Details' },
 ])
 </script>
@@ -155,6 +156,7 @@ const tabs = computed((): TabsItem[] => [
           />
           <WaitingStrip v-else-if="tab === 'waiting'" :items="items" />
           <BalanceSheet v-else-if="tab === 'balance sheet'" :state="state" :lines="lines" :moved="moved" />
+          <ReservePanel v-else-if="tab === 'reserve'" :state="state" />
           <template v-else>
             <UButton
               v-if="trail.length > 1 || from"

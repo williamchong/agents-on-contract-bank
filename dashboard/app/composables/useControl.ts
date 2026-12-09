@@ -6,7 +6,7 @@ import { onScopeDispose, ref, shallowRef } from 'vue'
 import type { Deployment, Line } from '~/lib/story'
 
 // A dashboard panel an adverse scenario can bring forward.
-export type Panel = 'story' | 'waiting' | 'balance sheet'
+export type Panel = 'story' | 'waiting' | 'balance sheet' | 'reserve'
 
 export interface Card {
   title: string

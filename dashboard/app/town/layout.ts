@@ -20,6 +20,7 @@ export type BuildingId =
   | 'suspense-lot'
   | 'clearing-house'
   | 'lending-office'
+  | 'reserve-vault'
 
 export interface Building {
   id: BuildingId
@@ -51,6 +52,8 @@ export const buildings: Building[] = [
   { id: 'suspense-lot', label: 'Suspense lot', shape: 'lot', position: [9.5, 0, 2], size: [2.5, 0.05, 2], color: '#c2ded8', tone: 'payments' },
   { id: 'clearing-house', label: 'Clearing house', shape: 'block', position: [17, 0, 4], size: [3, 2.2, 2.5], color: '#4f9f95', tone: 'payments' },
   { id: 'lending-office', label: 'Lending office', shape: 'block', position: [-2.5, 0, -10], size: [2.5, 1.8, 2.2], color: '#e8b48a', tone: 'branch' },
+  // Beside the custodian, which holds the stablecoin reserve apart from the bank's own securities.
+  { id: 'reserve-vault', label: 'Reserve vault', shape: 'block', position: [-11, 0, -5], size: [1.8, 1.4, 1.8], color: '#6aa99e', tone: 'payments' },
 ]
 
 // Customers' houses stand in a street south of the branch; the map sizes each one by its balance.

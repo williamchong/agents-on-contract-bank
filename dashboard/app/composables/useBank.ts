@@ -64,7 +64,8 @@ export function useBank(deployment: Ref<Deployment | undefined>, rpcUrl = 'http:
 }
 
 // Equity over loans net of the allowance, and liquid assets over deposits, as docs/architecture.md defines
-// the two ratios, in per cent to two places, with the totals of each side of the balance sheet.
+// the two ratios, in per cent to two places, with the totals of each side of the balance sheet. The bank's
+// claim on the stablecoin reserve is an asset, but not a liquid one.
 export function ratios(ledger: Record<Account, bigint>) {
   const equity = -ledger.Equity
   const netLoans = ledger.Loans + ledger.Allowance
@@ -74,7 +75,7 @@ export function ratios(ledger: Record<Account, bigint>) {
   return {
     capital: percent(equity, netLoans),
     liquidity: percent(liquid, deposits),
-    totalAssets: liquid + netLoans,
+    totalAssets: liquid + netLoans + ledger.ReserveSurplus + ledger.DueFromReserve,
     totalLiabilities: deposits + equity,
   }
 }

@@ -35,6 +35,8 @@ export function addressEntity(d: Deployment, address: string, other: string, cha
       return 'lending-office'
     case 'Head office':
       return 'head-office'
+    case 'Reserve vault':
+      return 'reserve-vault'
   }
   return Object.values(d.contracts).some((c) => c.toLowerCase() === a) ? 'head-office' : undefined
 }

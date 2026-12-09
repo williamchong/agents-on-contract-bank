@@ -2,9 +2,10 @@
 // same operations as tools at milestone 5; see docs/roles.md.
 
 import { encodeAbiParameters, keccak256, numberToHex, pad, toBytes, zeroAddress, zeroHash, type Address, type Hex } from 'viem'
-import { ref, type Bank } from './bank.ts'
-import { atm, drawer, hkd, Holders, Ledger, LoanStatus, OrderStatus, percent, vault, type CustomerName, type HolderName, type Location } from './books.ts'
+import { ref, Staff, type Bank } from './bank.ts'
+import { atm, drawer, hkd, Holders, Ledger, LoanStatus, OrderStatus, percent, ReserveStatus, vault, type CustomerName, type HolderName, type Location } from './books.ts'
 import type { Custodian } from './custodian.ts'
+import { Roles } from './roles.ts'
 import type { Outcome } from './submission.ts'
 
 // Reads
@@ -307,6 +308,17 @@ export function approveReversal(bank: Bank, id: bigint): Promise<Outcome> {
   return bank.act('compliance', 'head office', `approve reversing dispute ${id}`, [bank.call('DisputeReversal', bank.contracts.disputes, 'approve', [id])])
 }
 
+// Support places a named hold on a customer's money, which a supervisor or compliance lifts.
+export function placeHold(bank: Bank, customer: string, amount: bigint, reason: string): Promise<Outcome> {
+  return bank.act('support', 'support', `place a hold of ${hkd(amount)} on ${customer}'s money: ${reason}`, [
+    bank.call('HoldRegister', bank.contracts.holds, 'place', [bank.account(customer), amount, Roles.SUPPORT, reason]),
+  ])
+}
+
+export function liftHold(bank: Bank, id: bigint): Promise<Outcome> {
+  return bank.act('supervisor', 'branch', `lift hold ${id}`, [bank.call('HoldRegister', bank.contracts.holds, 'lift', [id, Staff.supervisor])])
+}
+
 // Head office
 
 export function compliance(
@@ -517,6 +529,64 @@ export async function lend(bank: Bank, customer: string, amount: bigint): Promis
   const approved = await decideLoan(bank, ref, 'approve')
   if (!approved.ok) return { ref, outcome: approved }
   return { ref, outcome: await acceptLoan(bank, customer, ref, amount) }
+}
+
+// The stablecoin
+
+export function stablecoinOf(bank: Bank, name: string): Promise<bigint> {
+  return bank.read('Stablecoin', bank.contracts.stablecoin, 'balanceOf', [bank.account(name)])
+}
+
+export function stablecoinSupply(bank: Bank): Promise<bigint> {
+  return bank.read('Stablecoin', bank.contracts.stablecoin, 'totalSupply', [])
+}
+
+// What may still be issued against the custodian's last confirmation: the buffer, less the funds in transit.
+export function headroom(bank: Bank): Promise<bigint> {
+  return bank.read('Stablecoin', bank.contracts.stablecoin, 'headroom', [])
+}
+
+// The customer converts part of their deposit balance to stablecoin from their own device: in one batch they
+// allow the reserve module the amount and ask it to convert.
+export function convertToStablecoin(bank: Bank, customer: string, amount: bigint): Promise<Outcome> {
+  const { reserve, token } = bank.contracts
+  return bank.act(customer, 'app', `convert ${hkd(amount)} to stablecoin`, [
+    bank.call('DepositToken', token, 'approve', [reserve, amount]),
+    bank.call('StablecoinReserve', reserve, 'convert', [amount]),
+  ], { attempt: { from: bank.account(customer), to: reserve, amount } })
+}
+
+// The customer redeems stablecoin to their deposit account at par, at once.
+export function redeemStablecoin(bank: Bank, customer: string, amount: bigint): Promise<Outcome> {
+  const { reserve } = bank.contracts
+  return bank.act(customer, 'app', `redeem ${hkd(amount)} of stablecoin`, [bank.call('StablecoinReserve', reserve, 'redeem', [amount])], {
+    attempt: { from: reserve, to: bank.account(customer), amount },
+  })
+}
+
+// Treasury tops the reserve buffer up and finance approves, which pays the settlement account into the reserve.
+export async function topUpBuffer(bank: Bank, amount: bigint): Promise<Outcome> {
+  const { reserve } = bank.contracts
+  const instructed = await bank.act('treasury', 'head office', `instruct a top-up of ${hkd(amount)} to the reserve buffer`, [
+    bank.call('StablecoinReserve', reserve, 'instructTopUp', [amount]),
+  ])
+  if (!instructed.ok) return instructed
+  const ref = eventArg<Hex>(instructed, 'TopUpInstructed', 'ref')
+  return bank.act('finance', 'head office', `approve the top-up of ${hkd(amount)} to the reserve buffer`, [bank.call('StablecoinReserve', reserve, 'approveTopUp', [ref])])
+}
+
+// Every operation the reserve module numbered in turn: conversions, redemptions, top-ups and withdrawals.
+export async function reserveRefs(bank: Bank): Promise<Hex[]> {
+  const { reserve } = bank.contracts
+  return numberedRefs(bank, reserve, await bank.read('StablecoinReserve', reserve, 'operationCount', []))
+}
+
+// What redemptions and withdrawals of excess released and the custodian has still to return, by reference.
+export async function releasedDue(bank: Bank): Promise<{ ref: Hex; amount: bigint }[]> {
+  const { reserve } = bank.contracts
+  const refs = await reserveRefs(bank)
+  const movements = await Promise.all(refs.map((ref) => bank.read('StablecoinReserve', reserve, 'movement', [ref])))
+  return refs.flatMap((ref, i) => (movements[i]!.status === ReserveStatus.Due ? [{ ref, amount: movements[i]!.amount }] : []))
 }
 
 // Outcomes

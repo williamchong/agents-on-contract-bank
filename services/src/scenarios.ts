@@ -36,6 +36,15 @@ import {
   setUpStandingOrder,
   triggerInterest,
   withdrawSavings,
+  convertToStablecoin,
+  headroom,
+  liftHold,
+  placeHold,
+  redeemStablecoin,
+  releasedDue,
+  stablecoinOf,
+  stablecoinSupply,
+  topUpBuffer,
   eventArg,
   lend,
   ledgerBalance,
@@ -86,7 +95,7 @@ export const ScenarioGroups = ['Customer mishap', 'Fraud and attack', 'Operation
 export type ScenarioGroup = (typeof ScenarioGroups)[number]
 
 // The dashboard panel an adverse scenario concerns, which the adverse view brings forward.
-export type Panel = 'story' | 'waiting' | 'balance sheet'
+export type Panel = 'story' | 'waiting' | 'balance sheet' | 'reserve'
 
 export interface Preset {
   name: string
@@ -119,15 +128,36 @@ function refOf(outcome: Outcome, event: string): Hex | undefined {
   return emitted(outcome, event) ? eventArg<Hex>(outcome, event, 'ref') : undefined
 }
 
-// What every run must leave true: the books balance and the cash split sums to the ledger's cash.
+// What every run must leave true: the books balance, the cash split sums to the ledger's cash, and the
+// stablecoin is within the reserve the custodian confirmed, the bank's own share of it on the ledger.
 async function invariants(bank: Bank): Promise<Check[]> {
-  return [check('the books balance', await booksBalance(bank)), check('the cash split sums to the ledger', await cashSplitMatchesLedger(bank))]
+  return [
+    check('the books balance', await booksBalance(bank)),
+    check('the cash split sums to the ledger', await cashSplitMatchesLedger(bank)),
+    check('the stablecoin is within the confirmed reserve, and the ledger carries the rest', await reserveHolds(bank)),
+  ]
+}
+
+// Supply within the custodian's last confirmed reserve, and the reserve surplus plus funds due back equal to
+// the reserve recorded less the supply.
+async function reserveHolds(bank: Bank): Promise<boolean> {
+  const { stablecoin, reserve } = bank.contracts
+  const [supply, [confirmed], recorded, surplus, due] = await Promise.all([
+    stablecoinSupply(bank),
+    bank.read('Stablecoin', stablecoin, 'collateral', []),
+    bank.read('StablecoinReserve', reserve, 'recordedReserve', []),
+    ledgerBalance(bank, Ledger.ReserveSurplus),
+    ledgerBalance(bank, Ledger.DueFromReserve),
+  ])
+  return supply <= confirmed && surplus + due === recorded - supply
 }
 
 // Closes the business day as the scenario clock does: the scheduler pays the day's savings interest and
 // every standing order due, and triggers the collection of every loan with an instalment come due, unless the
-// bank is paused, when that work waits for the resume; the clearing system and the custodian issue their statements of the day, and
-// finance relays them to be compared with the ledger. The clearing system's is the one returned.
+// bank is paused, when that work waits for the resume; the custodian returns what redemptions released under
+// its standing instruction; the clearing system and the custodian issue their statements of the day, the
+// custodian's reserve statement among them once it holds a reserve, and finance relays them to be compared
+// with the ledger and the reserve recorded. The clearing system's is the one returned.
 export async function closeDay(ctx: Context): Promise<Outcome> {
   const { bank, clearing, custodian } = ctx
   await operator(bank, 'close the business day')
@@ -136,6 +166,7 @@ export async function closeDay(ctx: Context): Promise<Outcome> {
     await payStandingOrders(bank)
     await collectInstalments(bank)
   }
+  for (const { ref, amount } of await releasedDue(bank)) await custodian.returnReleased(ref, amount)
   const asOf = await bank.now()
   // A statement must be dated before the block that accepts it.
   await advance(bank.chain, 60n)
@@ -143,7 +174,33 @@ export async function closeDay(ctx: Context): Promise<Outcome> {
   // Lending stops on a securities figure that is not current, so a refused statement is not passed over.
   const holdings = await custodian.statement(asOf)
   if (!holdings.ok) throw new Error(`The custodian's statement was refused: ${holdings.error}`)
+  const reserve = await custodian.reserveStatement(asOf)
+  if (reserve && !reserve.ok) throw new Error(`The custodian's reserve statement was refused: ${reserve.error}`)
   return statement
+}
+
+// The custodian confirms the reserve it holds as of now, relayed a minute on, as a statement must be dated
+// before the block that accepts it; nothing while it is silent.
+async function confirmReserve(ctx: Context): Promise<Outcome | undefined> {
+  const asOf = await ctx.bank.now()
+  await advance(ctx.bank.chain, 60n)
+  return ctx.custodian.reserveStatement(asOf)
+}
+
+// Before the stablecoin is issued: treasury tops the buffer up to its target if it is short, and the custodian
+// confirms the reserve, so issuance rests on a current figure. Returns the top-up, if one was needed.
+async function readyReserve(ctx: Context): Promise<Outcome | undefined> {
+  const { bank } = ctx
+  const surplus = await ledgerBalance(bank, Ledger.ReserveSurplus)
+  const target = bank.settings.bufferTarget
+  const topped = surplus < target ? await topUpBuffer(bank, target - surplus) : undefined
+  const confirmed = await confirmReserve(ctx)
+  if (!confirmed?.ok) throw new Error(`The custodian's reserve statement was refused: ${confirmed?.error ?? 'it is silent'}`)
+  return topped
+}
+
+function reserveMatched(bank: Bank): Promise<boolean> {
+  return bank.read('StablecoinReserve', bank.contracts.reserve, 'confirmed', []).then((c) => c.matched)
 }
 
 // Block time moves on by one loan period, to the next instalments, and the day closes there, collecting them.
@@ -338,7 +395,7 @@ export const presets: Preset[] = [
       // paid; a day that ended before the saver paid in may still be paid within it.
       const dayClosed = hongKongDay(monthEnd) > hongKongDay(savedAt)
       // What the vault reports paying as the days closed, each day's entry against equity.
-      const reported = eventsSince(bank, paidIn.line.seq, 'Savings', 'InterestPaid').reduce((sum, e) => sum + BigInt(e.args.amount as bigint), 0n)
+      const reported = amountSince(bank, paidIn.line.seq, 'Savings', 'InterestPaid')
       const interestDue = dayClosed || reported > 0n
       // The saver takes back what they paid in and leaves the interest saving.
       const withdrawn = await withdrawSavings(bank, saver, ROUTINE_SAVING)
@@ -414,6 +471,47 @@ export const presets: Preset[] = [
         check('governance applies it after its time lock', after.loanBps === next.loanBps && after.savingsBps === next.savingsBps),
         check('a loan proposed before keeps its rate', kept),
         check('the reconciliation line reports a match', matched(close, 'StatementAccepted') === true),
+        ...(await invariants(bank)),
+      ]
+    },
+  },
+
+  {
+    name: 'Stablecoin day',
+    kind: 'routine',
+    async run(ctx) {
+      const { bank } = ctx
+      const topped = await readyReserve(ctx)
+      const before = await headroom(bank)
+      // Two customers convert part of their deposits, and the funds go to the reserve ahead of its confirmation.
+      const converted = []
+      for (const [name, amount] of STABLECOIN_DAY) converted.push(await convertToStablecoin(bank, name, amount))
+      const total = STABLECOIN_DAY.reduce((a, [, amount]) => a + amount, 0n)
+      const inTransit = before - (await headroom(bank))
+      // The day closes, and the custodian's reserve statement confirms the funds that arrived.
+      await closeDay(ctx)
+      const restored = await headroom(bank)
+      const confirmedFirst = await reserveMatched(bank)
+      // Each redeems what they converted, credited to their deposit account at once.
+      const deposits = await Promise.all(STABLECOIN_DAY.map(([name]) => balanceOf(bank, name)))
+      const redeemed = []
+      for (const [name, amount] of STABLECOIN_DAY) redeemed.push(await redeemStablecoin(bank, name, amount))
+      const credited = await Promise.all(STABLECOIN_DAY.map(async ([name, amount], i) => (await balanceOf(bank, name)) === deposits[i]! + amount))
+      const due = await ledgerBalance(bank, Ledger.DueFromReserve)
+      const mark = lastSeq(bank)
+      // The next close: the custodian returns what the redemptions released, and confirms what is left.
+      await closeDay(ctx)
+      const returned = amountSince(bank, mark, 'StablecoinReserve', 'ReserveReturned')
+      return [
+        ...(topped ? [allowed('treasury tops the reserve buffer up to its target, finance approving', topped)] : []),
+        ...converted.map((o, i) => allowed(`${STABLECOIN_DAY[i]![0]} converts ${hkd(STABLECOIN_DAY[i]![1])} to stablecoin at par`, o)),
+        check('funds in transit rise with each conversion, against the buffer', inTransit === total, `${hkd(inTransit)} of ${hkd(total)}`),
+        check("the custodian's confirmation of the funds restores the buffer", restored === before && confirmedFirst, `${hkd(restored)} of ${hkd(before)}`),
+        ...redeemed.map((o, i) => allowed(`${STABLECOIN_DAY[i]![0]} redeems ${hkd(STABLECOIN_DAY[i]![1])} at par`, o)),
+        check('each redemption is credited to the deposit account at once', credited.every(Boolean)),
+        check('funds due back from the reserve rise with the redemptions', due === total, hkd(due)),
+        check('the custodian returns them as the next day closes, no more than was burned', returned === total && (await ledgerBalance(bank, Ledger.DueFromReserve)) === 0n, `${hkd(returned)} of ${hkd(total)}`),
+        check("the custodian's reserve statement matches the reserve recorded", await reserveMatched(bank)),
         ...(await invariants(bank)),
       ]
     },
@@ -1029,7 +1127,143 @@ export const presets: Preset[] = [
       ]
     },
   },
+  {
+    name: 'Buffer exhausted, then custodian silent',
+    kind: 'adverse',
+    group: 'Financial stress',
+    building: 'reserve-vault',
+    panel: 'reserve',
+    summary: 'Conversions outpace the custodian’s confirmations until the buffer is used up; later the custodian stops confirming the reserve at all.',
+    control: 'Mint guard on the stablecoin: funds in transit capped by the buffer, and no issuance on a stale confirmation',
+    async run(ctx) {
+      const { bank, custodian } = ctx
+      await readyReserve(ctx)
+      const start = await stablecoinSupply(bank)
+      // The other customers, together, convert the whole buffer before the custodian confirms any of it.
+      const room = await headroom(bank)
+      const filled = await convertToStablecoin(bank, 'other customers', room)
+      const over = await convertToStablecoin(bank, 'Alice', SMALL_CONVERSION)
+      const confirmed = await confirmReserve(ctx)
+      const again = await convertToStablecoin(bank, 'Alice', SMALL_CONVERSION)
+      // The custodian goes silent, and its last confirmation ages past the reserve statement maximum age.
+      custodian.silent = true
+      let stale: Outcome
+      let redeemedAlice: Outcome
+      let redeemedOthers: Outcome
+      try {
+        await operator(bank, 'the custodian stops confirming the reserve')
+        await advance(bank.chain, bank.settings.reserveMaxAge + 60n)
+        stale = await convertToStablecoin(bank, 'Alice', SMALL_CONVERSION)
+        // Redemption at par works throughout.
+        redeemedAlice = await redeemStablecoin(bank, 'Alice', SMALL_CONVERSION)
+        redeemedOthers = await redeemStablecoin(bank, 'other customers', room)
+      } finally {
+        custodian.silent = false
+      }
+      // The custodian is heard from again as the day closes: it returns what was redeemed and confirms the reserve.
+      await operator(bank, 'the custodian confirms the reserve again')
+      await closeDay(ctx)
+      const [restored, supply] = await Promise.all([headroom(bank), stablecoinSupply(bank)])
+      return [
+        allowed('the other customers convert the whole buffer', filled),
+        refusedWith('a conversion beyond the buffer is refused while the funds are in transit', over, 'ERC20ExceededSupply'),
+        allowed("the custodian's confirmation is accepted", confirmed!),
+        allowed('and the conversion goes through once the buffer is restored', again),
+        refusedWith('once the confirmation is stale, all issuance stops', stale, 'ERC20ExpiredCollateral'),
+        allowed('a holder still redeems at par', redeemedAlice),
+        allowed('and so do the other customers', redeemedOthers),
+        check('a fresh confirmation restores issuance', restored > 0n, hkd(restored)),
+        check('the stablecoin outstanding is back where it started', supply === start, `${hkd(supply)}, from ${hkd(start)}`),
+        ...(await invariants(bank)),
+      ]
+    },
+  },
+  {
+    name: 'Redemption surge',
+    kind: 'adverse',
+    group: 'Financial stress',
+    building: 'reserve-vault',
+    panel: 'reserve',
+    summary: 'Many holders redeem at once, one of them frozen; their deposits are credited at par at once and the custodian returns the reserve as the day closes.',
+    control: 'Redemption at par, at once; funds due from the reserve not counted as liquid; the custodian returns no more than was burned',
+    async run(ctx) {
+      const { bank, custodian } = ctx
+      await readyReserve(ctx)
+      for (const [name, amount] of SURGE) await convertToStablecoin(bank, name, amount)
+      await confirmReserve(ctx)
+      // Support freezes Carol's money while a stolen phone is looked into, reaching past her deposits to her stablecoin.
+      const carol = await stablecoinOf(bank, 'Carol')
+      const held = await placeHold(bank, 'Carol', (await balanceOf(bank, 'Carol')) + carol, 'a report of a stolen phone')
+      const holdId = eventArg<bigint>(held, 'Placed', 'id')
+      const [supplyBefore, dueBefore, liquidBefore, depositsBefore] = await Promise.all([
+        stablecoinSupply(bank),
+        ledgerBalance(bank, Ledger.DueFromReserve),
+        liquid(bank),
+        supply(bank),
+      ])
+      // Every holder redeems all they hold at once.
+      const redemptions: { name: string; amount: bigint; outcome: Outcome }[] = []
+      for (const [name] of SURGE) {
+        const amount = await stablecoinOf(bank, name)
+        redemptions.push({ name, amount, outcome: await redeemStablecoin(bank, name, amount) })
+      }
+      const paid = redemptions.filter((r) => r.outcome.ok)
+      const total = paid.reduce((a, r) => a + r.amount, 0n)
+      const [supplyAfter, dueAfter, liquidAfter, depositsAfter] = await Promise.all([
+        stablecoinSupply(bank),
+        ledgerBalance(bank, Ledger.DueFromReserve),
+        liquid(bank),
+        supply(bank),
+      ])
+      const atPar = paid.every((r) => emitted(r.outcome, 'Redeemed') && emitted(r.outcome, 'EntryPosted'))
+      // A return of more than was burned is refused.
+      const first = paid[0]!.outcome
+      const over = await custodian.returnReleased(eventArg<Hex>(first, 'Redeemed', 'ref'), paid[0]!.amount + 1n)
+      const mark = lastSeq(bank)
+      await closeDay(ctx)
+      const returned = amountSince(bank, mark, 'StablecoinReserve', 'ReserveReturned')
+      const [dueClosed, matchedClosed] = await Promise.all([ledgerBalance(bank, Ledger.DueFromReserve), reserveMatched(bank)])
+      // Support's inquiry clears; the supervisor lifts the hold and Carol redeems.
+      const lifted = await liftHold(bank, holdId)
+      const carolLater = await redeemStablecoin(bank, 'Carol', carol)
+      const frozen = redemptions.find((r) => r.name === 'Carol')!.outcome
+      return [
+        allowed('support places a hold on Carol, reaching her stablecoin', held),
+        check('every other holder redeems at par, in one transaction each', paid.length === SURGE.length - 1 && atPar),
+        refusedWith("the frozen holder's redemption is held, naming the freeze", frozen, 'ERC20InsufficientUnfrozenBalance'),
+        check('stablecoin outstanding falls by what was redeemed', supplyBefore - supplyAfter === total, hkd(supplyBefore - supplyAfter)),
+        check('deposits rise at once by the same', depositsAfter - depositsBefore === total),
+        check('funds due back from the reserve rise by the same, and are not counted as liquid', dueAfter - dueBefore === total && liquidAfter === liquidBefore),
+        refusedWith('the custodian cannot return more than was burned', over, 'UnknownRelease'),
+        check('the custodian returns what was burned as the day closes', returned === dueAfter && dueClosed === 0n, `${hkd(returned)} of ${hkd(dueAfter)}`),
+        check("the custodian's reserve statement matches the reserve recorded", matchedClosed),
+        allowed('the hold is lifted', lifted),
+        allowed('and Carol redeems', carolLater),
+        ...(await invariants(bank)),
+      ]
+    },
+  },
 ]
+
+// The stablecoin day's conversions, each redeemed later the same day.
+const STABLECOIN_DAY: [string, bigint][] = [
+  ['Dave', 20_000n * HKD],
+  ['Bob', 5_000n * HKD],
+]
+// Alice's conversion that meets the full buffer, and the holders who redeem at once in the surge.
+const SMALL_CONVERSION = 1_000n * HKD
+const SURGE: [string, bigint][] = [
+  ['Alice', 10_000n * HKD],
+  ['Bob', 10_000n * HKD],
+  ['Carol', 5_000n * HKD],
+  ['other customers', 150_000n * HKD],
+]
+
+// Settlement, cash and securities: what the liquidity ratio counts.
+async function liquid(bank: Bank): Promise<bigint> {
+  const all = await Promise.all([Ledger.Settlement, Ledger.Cash, Ledger.Securities].map((a) => ledgerBalance(bank, a)))
+  return all.reduce((a, b) => a + b, 0n)
+}
 
 // The loans the tour beat 5 table in docs/scenarios.md draws, one by one, and the smaller one that fits after
 // the refusal; and the whole dollars a smaller loan is rounded down to.
@@ -1049,6 +1283,16 @@ const ROUTINE_ORDER = 500n * HKD
 const ROUTINE_ORDER_PAYMENTS = 12n
 
 // The events of one kind the timeline recorded after line `seq`.
+// The total amount of one event since a story line.
+function amountSince(bank: Bank, seq: number, contract: string, name: string): bigint {
+  return eventsSince(bank, seq, contract, name).reduce((sum, e) => sum + BigInt(e.args.amount as bigint), 0n)
+}
+
+// The latest story line, to look at what comes after it.
+function lastSeq(bank: Bank): number {
+  return bank.timeline.lines.at(-1)?.seq ?? 0
+}
+
 function eventsSince(bank: Bank, seq: number, contract: string, name: string) {
   return bank.timeline.lines
     .filter((l) => l.seq > seq)

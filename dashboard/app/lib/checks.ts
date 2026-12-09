@@ -6,7 +6,7 @@ import { ratios, type BankState } from '~/composables/useBank'
 import type { EntityId } from '~/town/entities'
 import { hkd, MIN_CAPITAL, MIN_LIQUIDITY } from './money'
 
-export type CheckKey = 'books' | 'cash' | 'clearing' | 'capital' | 'liquidity'
+export type CheckKey = 'books' | 'cash' | 'clearing' | 'capital' | 'liquidity' | 'reserve'
 
 export interface Check {
   key: CheckKey
@@ -26,6 +26,8 @@ export function checks(s: BankState | undefined): Check[] {
   const l = s.ledger
   const split = s.cash.vault + s.cash.drawer + s.cash.atm + s.cash.replacementDrawer
   const r = ratios(l)
+  const reserve = s.reserve
+  const backed = !reserve || reserve.supply <= reserve.confirmed
   return [
     {
       key: 'books',
@@ -98,5 +100,24 @@ export function checks(s: BankState | undefined): Check[] {
       building: 'head-office',
       contracts: ['ledger'],
     },
+    ...(reserve
+      ? [
+          {
+            key: 'reserve' as const,
+            label: backed ? 'Stablecoin backed' : 'Stablecoin over reserve',
+            full: `Stablecoin outstanding ${hkd(reserve.supply)}, within the reserve the custodian confirmed, ${hkd(reserve.confirmed)}`,
+            ok: backed,
+            why: 'The stablecoin is issued only against the reserve the custodian last confirmed in a signed statement, and not at all once that confirmation is stale. Funds on their way to the reserve are issued against the buffer, the bank’s own money in it, and its next confirmation restores it.',
+            figures: [
+              { label: 'Stablecoin outstanding', value: hkd(reserve.supply) },
+              { label: 'Confirmed reserve', value: hkd(reserve.confirmed) },
+              { label: 'Reserve recorded', value: hkd(reserve.recorded) },
+              { label: 'Issuance', value: reserve.stale ? 'Stopped: the confirmation is stale' : `Open for ${hkd(reserve.headroom)} more` },
+            ],
+            building: 'reserve-vault' as const,
+            contracts: ['stablecoin', 'reserve'],
+          },
+        ]
+      : []),
   ]
 }

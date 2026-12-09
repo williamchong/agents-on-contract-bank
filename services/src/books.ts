@@ -67,6 +67,9 @@ export const LoanStage = { Performing: 0, Arrears: 1, Default: 2 } as const
 // StandingOrders.Status, in its order.
 export const OrderStatus = { None: 0, Active: 1, Cancelled: 2, Completed: 3 } as const
 
+// StablecoinReserve.Status, in its order.
+export const ReserveStatus = { None: 0, Instructed: 1, Due: 2, Done: 3 } as const
+
 // BranchApprovals.Status, in its order.
 export const OperationStatus = { None: 0, Waiting: 1, CarriedOut: 2, Refused: 3, Cancelled: 4 } as const
 

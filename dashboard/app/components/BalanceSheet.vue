@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Accounts, ratios, type BankState } from '~/composables/useBank'
-import { hkd, MIN_CAPITAL, MIN_LIQUIDITY } from '~/lib/money'
+import { age, hkd, MIN_CAPITAL, MIN_LIQUIDITY } from '~/lib/money'
 import { incomeStatement, type Line } from '~/lib/story'
 
 // Assets against deposits and equity, the two ratios against their minimums, and the age of each attested
@@ -32,13 +32,6 @@ const counts = computed(() => {
   return { time: all.reduce((t, c) => (c.time > t ? c.time : t), 0n), matched: all.every((c) => c.matched) }
 })
 
-function age(since: bigint, now: bigint): string {
-  const minutes = Number(now - since) / 60
-  if (minutes < 60) return `${Math.max(0, Math.round(minutes))} min`
-  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h`
-  return `${Math.round(minutes / 1440)} days`
-}
-
 const sheet = computed(() => {
   const s = props.state
   if (!s) return undefined
@@ -53,6 +46,8 @@ const sheet = computed(() => {
       row('Liquid securities', 'Securities', l.Securities),
       row('Loans', 'Loans', l.Loans),
       row('Loan loss allowance', 'Allowance', l.Allowance),
+      row('Reserve surplus', 'ReserveSurplus', l.ReserveSurplus),
+      row('Due from reserve', 'DueFromReserve', l.DueFromReserve),
     ],
     liabilities: [
       { ...row('Deposits', 'Deposits', -l.Deposits), part: s.savings ? `of which savings ${hkd(s.savings)}` : undefined },
@@ -122,6 +117,7 @@ const movedRows = computed(() => new Set(props.moved.map((i) => Accounts[i])))
       Capital {{ sheet.ratios.capital.toFixed(2) }}% (minimum {{ MIN_CAPITAL }}%) · liquidity {{ sheet.ratios.liquidity.toFixed(2) }}% (minimum
       {{ MIN_LIQUIDITY }}%)
       <template v-if="state?.statement"> · the settlement figure is {{ state.statement.current ? 'current' : 'not current' }}</template>
+      <template v-if="state?.reserve"> · the stablecoin outstanding, {{ hkd(state.reserve.supply) }}, and its reserve are kept apart, off this sheet</template>
       <template v-if="moved.length"> · highlighted: the rows the selected line moved</template>
     </p>
   </section>

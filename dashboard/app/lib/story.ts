@@ -107,6 +107,10 @@ const reasons: Record<string, string> = {
   EnforcedPause: 'the bank is paused, so no money moves',
   UnknownSale: 'there is no approved sale of that amount waiting',
   TimelockUnexpectedOperationState: 'governance’s time lock has not yet run its course',
+  ERC20ExceededSupply: 'it would issue stablecoin beyond the reserve the custodian confirmed: the buffer is used up by funds still in transit',
+  ERC20ExpiredCollateral: 'the custodian’s confirmation of the reserve is stale, so no stablecoin is issued',
+  UnknownRelease: 'there is no release of that amount due back from the reserve',
+  BelowBufferTarget: 'it would take the reserve below the stablecoin outstanding plus the buffer target',
 }
 
 // A ratio refusal names the ratio and what the loan would have left it at, in basis points.
@@ -263,6 +267,16 @@ export function waiting(lines: Line[], name: (address: string) => string): Waiti
         case 'Lifted':
           open.delete(`HoldRegister:${a.id}`)
           break
+        case 'TopUpInstructed':
+          add(k, `a top-up of ${money} to the reserve buffer, waiting for finance`, line.seq)
+          break
+        case 'ReserveReleased':
+          add(k, `${money} due back from the reserve, waiting for the custodian`, line.seq)
+          break
+        case 'ReserveFunded':
+        case 'ReserveReturned':
+          open.delete(k)
+          break
       }
     }
   }
@@ -285,8 +299,10 @@ export function movements(line: Line): Movement[] {
   // so it is drawn from the payer straight to the payee, or to the post office for another bank. The scheduler
   // pays one order per line, so every payment on it has the same payer.
   const first = (name: string) => line.events.find((e) => e.name === name)?.address
-  const lender = first('LoanDrawn') ?? (first('InterestPaid') && first('EntryPosted'))
-  const collector = first('InstalmentCollected')?.toLowerCase()
+  // A conversion ends at the reserve vault, where the deposit tokens it takes are destroyed, and a redemption's
+  // tokens come from there.
+  const lender = first('LoanDrawn') ?? first('Redeemed') ?? (first('InterestPaid') && first('EntryPosted'))
+  const collector = (first('InstalmentCollected') ?? first('Converted'))?.toLowerCase()
   const relay = first('OrderPaid')?.toLowerCase()
   const transfers = line.events.filter((e) => e.contract === 'DepositToken' && e.name === 'Transfer')
   const payer = relay && transfers.find((e) => String(e.args.to).toLowerCase() === relay)?.args.from
@@ -310,7 +326,7 @@ export function attempted(line: Line): Movement | undefined {
 
 export const ZERO = '0x0000000000000000000000000000000000000000'
 
-export type Holder = 'Another bank' | 'Cash' | 'ATM' | 'Branch' | 'Post office' | 'Lending office' | 'Savings' | 'Head office'
+export type Holder = 'Another bank' | 'Cash' | 'ATM' | 'Branch' | 'Post office' | 'Lending office' | 'Savings' | 'Head office' | 'Reserve vault'
 
 // Where a movement's side sits when it is not a customer: money made or destroyed came from or went to
 // another bank or cash, and money the bank holds waits at the ATM, the branch or the post office.
@@ -323,6 +339,7 @@ export function holder(d: Deployment, address: string, other: string, channel: s
   if (a === d.contracts.loans?.toLowerCase()) return 'Lending office'
   if (a === d.contracts.savings?.toLowerCase()) return 'Savings'
   if (a === d.contracts.ledger?.toLowerCase()) return 'Head office'
+  if (a === d.contracts.reserve?.toLowerCase()) return 'Reserve vault'
   return undefined
 }
 
