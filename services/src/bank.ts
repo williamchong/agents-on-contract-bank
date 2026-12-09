@@ -56,16 +56,21 @@ export const Settings = {
   // The number of monthly instalments and the time between them, and the lending caps.
   loanSchedule: { instalments: 12n, period: 30n * 86_400n },
   lendingCaps: { perCustomer: 600_000n * HKD, total: 12_000_000n * HKD },
+  // The stablecoin's daily issuance cap, the reserve buffer target and the reserve statement maximum age.
+  issuanceCap: 1_000_000n * HKD,
+  bufferTarget: 200_000n * HKD,
+  reserveMaxAge: 2n * 86_400n,
 }
 export type BankSettings = typeof Settings
 
 // On a public chain, whose clock cannot be moved, the run waits out each time lock in real time, so the
-// governance time lock, the payee waiting period and the time between instalments are ten minutes, as
-// docs/roles.md gives them.
+// governance time lock, the payee waiting period, the time between instalments and the reserve statement
+// maximum age are ten minutes, as docs/roles.md gives them.
 export const PublicChainSettings: BankSettings = {
   ...Settings,
   governanceDelay: 600n,
   payeeWait: 600n,
+  reserveMaxAge: 600n,
   loanSchedule: { ...Settings.loanSchedule, period: 600n },
 }
 
@@ -107,6 +112,8 @@ export interface Contracts {
   savings: Address
   orders: Address
   sales: Address
+  stablecoin: Address
+  reserve: Address
 }
 
 // The account a party acts from, the keys that sign for it unless others are named, and a customer's card.
@@ -316,6 +323,8 @@ export const contractArtifacts: Record<keyof Contracts, ContractName> = {
   savings: 'Savings',
   orders: 'StandingOrders',
   sales: 'SecuritiesSales',
+  stablecoin: 'Stablecoin',
+  reserve: 'StablecoinReserve',
 }
 
 const contractNames: Record<keyof Contracts, string> = {
@@ -342,6 +351,8 @@ const contractNames: Record<keyof Contracts, string> = {
   savings: 'Savings',
   orders: 'StandingOrders',
   sales: 'SecuritiesSales',
+  stablecoin: 'Stablecoin',
+  reserve: 'StablecoinReserve',
 }
 
 // A short reference as a ledger entry or message carries it, such as "opening".
@@ -370,7 +381,8 @@ export async function deployBank(chain: Chain, timeline = new Timeline()): Promi
   const staffRoles = await deployer.deploy('StaffRoles', [manager, officers])
   const rates = await deployer.deploy('Rates', [manager, settings.productRates, settings.allowanceRates])
   const savings = await deployer.deploy('Savings', [manager, token, ledger, rates])
-  const holds = await deployer.deploy('HoldRegister', [manager, token, savings])
+  const stablecoin = await deployer.deploy('Stablecoin', [manager, token, settings.reserveMaxAge])
+  const holds = await deployer.deploy('HoldRegister', [manager, token, savings, stablecoin])
   const partnerKeys = await deployer.deploy('PartnerKeys', [manager])
   const payments = await deployer.deploy('Payments', [manager, ledger, partnerKeys, settings.screeningThreshold])
   const attestations = await deployer.deploy('Attestations', [manager, ledger, partnerKeys, settings.statementMaxAge])
@@ -394,6 +406,7 @@ export async function deployBank(chain: Chain, timeline = new Timeline()): Promi
   const loans = await deployer.deploy('Loans', [manager, guard, recovery, rates, settings.loanSchedule, settings.lendingCaps])
   const orders = await deployer.deploy('StandingOrders', [manager, payments, settings.loanSchedule.period])
   const sales = await deployer.deploy('SecuritiesSales', [manager, ledger, partnerKeys])
+  const reserve = await deployer.deploy('StablecoinReserve', [manager, ledger, stablecoin, partnerKeys, settings.issuanceCap, settings.bufferTarget])
   const contracts: Contracts = {
     verifier,
     officers,
@@ -418,6 +431,8 @@ export async function deployBank(chain: Chain, timeline = new Timeline()): Promi
     savings,
     orders,
     sales,
+    stablecoin,
+    reserve,
   }
   const bank = new Bank(chain, signer, timeline, contracts, settings)
   bank.add('governance officers', { account: officers, keys: officerKeys.slice(0, Number(settings.governanceThreshold)) })
@@ -439,7 +454,7 @@ export async function deployBank(chain: Chain, timeline = new Timeline()): Promi
   // How movements into the modules count, set while the deployer is still the admin: not at all into
   // those that keep their own channel's limit, and against the app limit only into payments, which
   // checks the payee itself.
-  for (const module of [cash, assisted, loans, savings, orders]) await deployer.write('CustomerLimits', limits, 'setChannel', [module, Channel.Own])
+  for (const module of [cash, assisted, loans, savings, orders, reserve]) await deployer.write('CustomerLimits', limits, 'setChannel', [module, Channel.Own])
   await deployer.write('CustomerLimits', limits, 'setChannel', [payments, Channel.PayeeCheckedThere])
   await wire(deployer, contracts)
   for (const name of Holders) await deployer.write('DepositToken', token, 'allowUser', [bank.account(name)])
@@ -449,6 +464,7 @@ export async function deployBank(chain: Chain, timeline = new Timeline()): Promi
   await deployer.write('DepositToken', token, 'allowUser', [loans])
   await deployer.write('DepositToken', token, 'allowUser', [savings])
   await deployer.write('DepositToken', token, 'allowUser', [orders])
+  await deployer.write('DepositToken', token, 'allowUser', [reserve])
   await deployer.write('AccessManager', manager, 'grantRole', [Roles.ADMIN, timelock, 0])
   await deployer.write('AccessManager', manager, 'grantRole', [Roles.GOVERNANCE, timelock, 0])
   await deployer.write('AccessManager', manager, 'renounceRole', [Roles.ADMIN, chain.relayer])
@@ -553,6 +569,17 @@ const wiring: [keyof Contracts, ContractName, string, bigint][] = [
   ['orders', 'StandingOrders', 'payDue', Roles.SCHEDULER],
   ['sales', 'SecuritiesSales', 'instruct', Roles.TREASURY],
   ['sales', 'SecuritiesSales', 'approve', Roles.FINANCE],
+  ['stablecoin', 'Stablecoin', 'mint', Roles.ISSUER],
+  ['stablecoin', 'Stablecoin', 'burn', Roles.ISSUER],
+  ['stablecoin', 'Stablecoin', 'reportReserve', Roles.ISSUER],
+  ['stablecoin', 'Stablecoin', 'setLiveness', Roles.GOVERNANCE],
+  ['stablecoin', 'Stablecoin', 'setFrozenTokens', Roles.FREEZER],
+  ['stablecoin', 'Stablecoin', 'forcedTransfer', Roles.ENFORCER],
+  ['reserve', 'StablecoinReserve', 'instructTopUp', Roles.TREASURY],
+  ['reserve', 'StablecoinReserve', 'approveTopUp', Roles.FINANCE],
+  ['reserve', 'StablecoinReserve', 'withdrawExcess', Roles.GOVERNANCE],
+  ['reserve', 'StablecoinReserve', 'setIssuanceCap', Roles.GOVERNANCE],
+  ['reserve', 'StablecoinReserve', 'setBufferTarget', Roles.GOVERNANCE],
 ]
 
 // Every staff and machine role, for each branch, which the staff roles module administers.
@@ -585,6 +612,9 @@ async function wire(deployer: Deployer, c: Contracts): Promise<void> {
   await deployer.write('AccessManager', c.manager, 'grantRole', [Roles.BOOKKEEPER, c.savings, 0])
   await deployer.write('AccessManager', c.manager, 'grantRole', [Roles.BOOKKEEPER, c.sales, 0])
   await deployer.write('AccessManager', c.manager, 'grantRole', [Roles.PAYMENT_ORIGINATOR, c.orders, 0])
+  await deployer.write('AccessManager', c.manager, 'grantRole', [Roles.LIMIT_KEEPER, c.stablecoin, 0])
+  await deployer.write('AccessManager', c.manager, 'grantRole', [Roles.ISSUER, c.reserve, 0])
+  await deployer.write('AccessManager', c.manager, 'grantRole', [Roles.BOOKKEEPER, c.reserve, 0])
   for (const role of administered) await deployer.write('AccessManager', c.manager, 'setRoleAdmin', [role, Roles.STAFF_ADMIN])
 }
 

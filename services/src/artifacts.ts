@@ -24,6 +24,8 @@ import type { Payments$Type } from '../../artifacts/contracts/core/Payments.sol/
 import type { Rates$Type } from '../../artifacts/contracts/core/Rates.sol/artifacts.js'
 import type { Savings$Type } from '../../artifacts/contracts/core/Savings.sol/artifacts.js'
 import type { SecuritiesSales$Type } from '../../artifacts/contracts/core/SecuritiesSales.sol/artifacts.js'
+import type { Stablecoin$Type } from '../../artifacts/contracts/core/Stablecoin.sol/artifacts.js'
+import type { StablecoinReserve$Type } from '../../artifacts/contracts/core/StablecoinReserve.sol/artifacts.js'
 import type { StandingOrders$Type } from '../../artifacts/contracts/core/StandingOrders.sol/artifacts.js'
 import type { StaffRoles$Type } from '../../artifacts/contracts/core/StaffRoles.sol/artifacts.js'
 
@@ -49,6 +51,8 @@ interface Artifacts {
   Rates: Rates$Type
   Savings: Savings$Type
   SecuritiesSales: SecuritiesSales$Type
+  Stablecoin: Stablecoin$Type
+  StablecoinReserve: StablecoinReserve$Type
   StandingOrders: StandingOrders$Type
   StaffRoles: StaffRoles$Type
 }
@@ -78,6 +82,8 @@ const sources: Record<ContractName, string> = {
   Rates: 'contracts/core/Rates.sol',
   Savings: 'contracts/core/Savings.sol',
   SecuritiesSales: 'contracts/core/SecuritiesSales.sol',
+  Stablecoin: 'contracts/core/Stablecoin.sol',
+  StablecoinReserve: 'contracts/core/StablecoinReserve.sol',
   StandingOrders: 'contracts/core/StandingOrders.sol',
   StaffRoles: 'contracts/core/StaffRoles.sol',
 }

@@ -33,6 +33,8 @@ import {Rates} from "../../contracts/core/Rates.sol";
 import {Savings} from "../../contracts/core/Savings.sol";
 import {SecuritiesSales} from "../../contracts/core/SecuritiesSales.sol";
 import {StandingOrders} from "../../contracts/core/StandingOrders.sol";
+import {Stablecoin} from "../../contracts/core/Stablecoin.sol";
+import {StablecoinReserve} from "../../contracts/core/StablecoinReserve.sol";
 
 /// @dev Deploys the bank as docs/roles.md describes it: governance is a time lock behind the
 /// officers' multi-signer account, holding the admin and governance roles, the staff roles module
@@ -45,7 +47,8 @@ import {StandingOrders} from "../../contracts/core/StandingOrders.sol";
 /// reports incidents to the regulator in the incident log, the loans module draws loans through the
 /// lending guard within the two ratios and collects their instalments, and the rates contract holds the
 /// rates treasury and risk propose and governance applies, and the savings vault pays each business day's
-/// interest as the day closes, and the standing orders module pays each order monthly. The test contract deploys and wires the
+/// interest as the day closes, and the standing orders module pays each order monthly, and the stablecoin
+/// reserve module converts deposits to the stablecoin and back and keeps the reserve's books. The test contract deploys and wires the
 /// contracts, hands the admin role to governance and gives up its own, and governance then posts
 /// the opening balance sheet in docs/scenarios.md and splits its cash as docs/roles.md does.
 abstract contract BankFixture is Test {
@@ -79,6 +82,9 @@ abstract contract BankFixture is Test {
     uint256 constant INSTALMENT_PERIOD = 30 days;
     uint256 constant PER_CUSTOMER_LENDING_CAP = 600_000 * HKD;
     uint256 constant TOTAL_LENDING_CAP = 12_000_000 * HKD;
+    uint256 constant ISSUANCE_CAP = 1_000_000 * HKD;
+    uint256 constant BUFFER_TARGET = 200_000 * HKD;
+    uint48 constant RESERVE_MAX_AGE = 2 days;
 
     AccessManager manager;
     CustomerLimits limits;
@@ -100,6 +106,8 @@ abstract contract BankFixture is Test {
     Savings savings;
     StandingOrders orders;
     SecuritiesSales sales;
+    Stablecoin stablecoin;
+    StablecoinReserve reserve;
     ERC7913P256Verifier p256;
     MultiSignerAccount officers;
     TimelockController timelock;
@@ -146,7 +154,8 @@ abstract contract BankFixture is Test {
             Rates.AllowanceRates(PERFORMING_ALLOWANCE_BPS, ARREARS_ALLOWANCE_BPS, DEFAULT_ALLOWANCE_BPS)
         );
         savings = new Savings(address(manager), token, ledger, rates);
-        holds = new HoldRegister(manager, token, savings);
+        stablecoin = new Stablecoin(address(manager), token, RESERVE_MAX_AGE);
+        holds = new HoldRegister(manager, token, savings, stablecoin);
         partnerKeys = new PartnerKeys(address(manager));
         payments = new Payments(address(manager), ledger, partnerKeys, SCREENING_THRESHOLD);
         attestations = new Attestations(address(manager), ledger, partnerKeys, STATEMENT_MAX_AGE);
@@ -172,6 +181,7 @@ abstract contract BankFixture is Test {
         );
         orders = new StandingOrders(address(manager), payments, INSTALMENT_PERIOD);
         sales = new SecuritiesSales(address(manager), ledger, partnerKeys);
+        reserve = new StablecoinReserve(address(manager), ledger, stablecoin, partnerKeys, ISSUANCE_CAP, BUFFER_TARGET);
         teller1 = _staff("teller1");
         // How movements into the modules count, set while the deployer is still the admin.
         limits.setChannel(address(cash), CustomerLimits.Channel.Own);
@@ -179,6 +189,7 @@ abstract contract BankFixture is Test {
         limits.setChannel(address(loans), CustomerLimits.Channel.Own);
         limits.setChannel(address(savings), CustomerLimits.Channel.Own);
         limits.setChannel(address(orders), CustomerLimits.Channel.Own);
+        limits.setChannel(address(reserve), CustomerLimits.Channel.Own);
         limits.setChannel(address(payments), CustomerLimits.Channel.PayeeCheckedThere);
 
         _wire(address(token), token.mint.selector, Roles.LEDGER);
@@ -235,6 +246,17 @@ abstract contract BankFixture is Test {
         _wire(address(orders), orders.payDue.selector, Roles.SCHEDULER);
         _wire(address(sales), sales.instruct.selector, Roles.TREASURY);
         _wire(address(sales), sales.approve.selector, Roles.FINANCE);
+        _wire(address(stablecoin), stablecoin.mint.selector, Roles.ISSUER);
+        _wire(address(stablecoin), stablecoin.burn.selector, Roles.ISSUER);
+        _wire(address(stablecoin), stablecoin.reportReserve.selector, Roles.ISSUER);
+        _wire(address(stablecoin), stablecoin.setLiveness.selector, Roles.GOVERNANCE);
+        _wire(address(stablecoin), stablecoin.setFrozenTokens.selector, Roles.FREEZER);
+        _wire(address(stablecoin), stablecoin.forcedTransfer.selector, Roles.ENFORCER);
+        _wire(address(reserve), reserve.instructTopUp.selector, Roles.TREASURY);
+        _wire(address(reserve), reserve.approveTopUp.selector, Roles.FINANCE);
+        _wire(address(reserve), reserve.withdrawExcess.selector, Roles.GOVERNANCE);
+        _wire(address(reserve), reserve.setIssuanceCap.selector, Roles.GOVERNANCE);
+        _wire(address(reserve), reserve.setBufferTarget.selector, Roles.GOVERNANCE);
 
         manager.grantRole(Roles.LEDGER, address(ledger), 0);
         manager.grantRole(Roles.STAFF_ADMIN, address(staffRoles), 0);
@@ -253,6 +275,9 @@ abstract contract BankFixture is Test {
         manager.grantRole(Roles.LENDER, address(loans), 0);
         manager.grantRole(Roles.BOOKKEEPER, address(savings), 0);
         manager.grantRole(Roles.PAYMENT_ORIGINATOR, address(orders), 0);
+        manager.grantRole(Roles.LIMIT_KEEPER, address(stablecoin), 0);
+        manager.grantRole(Roles.ISSUER, address(reserve), 0);
+        manager.grantRole(Roles.BOOKKEEPER, address(reserve), 0);
         manager.grantRole(Roles.BOOKKEEPER, treasury, 0);
         uint64[] memory staff = _staffAdministered();
         for (uint256 i = 0; i < staff.length; ++i) manager.setRoleAdmin(staff[i], Roles.STAFF_ADMIN);
@@ -267,6 +292,7 @@ abstract contract BankFixture is Test {
         token.allowUser(address(loans));
         token.allowUser(address(savings));
         token.allowUser(address(orders));
+        token.allowUser(address(reserve));
 
         manager.grantRole(Roles.ADMIN, governance, 0);
         manager.grantRole(Roles.GOVERNANCE, governance, 0);
