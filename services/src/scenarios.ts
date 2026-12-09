@@ -482,21 +482,22 @@ export const presets: Preset[] = [
     async run(ctx) {
       const { bank } = ctx
       const topped = await readyReserve(ctx)
+      const day = await affordable(bank, STABLECOIN_DAY, 2)
       const before = await headroom(bank)
       // Two customers convert part of their deposits, and the funds go to the reserve ahead of its confirmation.
       const converted = []
-      for (const [name, amount] of STABLECOIN_DAY) converted.push(await convertToStablecoin(bank, name, amount))
-      const total = STABLECOIN_DAY.reduce((a, [, amount]) => a + amount, 0n)
+      for (const [name, amount] of day) converted.push(await convertToStablecoin(bank, name, amount))
+      const total = day.reduce((a, [, amount]) => a + amount, 0n)
       const inTransit = before - (await headroom(bank))
       // The day closes, and the custodian's reserve statement confirms the funds that arrived.
       await closeDay(ctx)
       const restored = await headroom(bank)
       const confirmedFirst = await reserveMatched(bank)
       // Each redeems what they converted, credited to their deposit account at once.
-      const deposits = await Promise.all(STABLECOIN_DAY.map(([name]) => balanceOf(bank, name)))
+      const deposits = await Promise.all(day.map(([name]) => balanceOf(bank, name)))
       const redeemed = []
-      for (const [name, amount] of STABLECOIN_DAY) redeemed.push(await redeemStablecoin(bank, name, amount))
-      const credited = await Promise.all(STABLECOIN_DAY.map(async ([name, amount], i) => (await balanceOf(bank, name)) === deposits[i]! + amount))
+      for (const [name, amount] of day) redeemed.push(await redeemStablecoin(bank, name, amount))
+      const credited = await Promise.all(day.map(async ([name, amount], i) => (await balanceOf(bank, name)) === deposits[i]! + amount))
       const due = await ledgerBalance(bank, Ledger.DueFromReserve)
       const mark = lastSeq(bank)
       // The next close: the custodian returns what the redemptions released, and confirms what is left.
@@ -504,10 +505,10 @@ export const presets: Preset[] = [
       const returned = amountSince(bank, mark, 'StablecoinReserve', 'ReserveReturned')
       return [
         ...(topped ? [allowed('treasury tops the reserve buffer up to its target, finance approving', topped)] : []),
-        ...converted.map((o, i) => allowed(`${STABLECOIN_DAY[i]![0]} converts ${hkd(STABLECOIN_DAY[i]![1])} to stablecoin at par`, o)),
+        ...converted.map((o, i) => allowed(`${day[i]![0]} converts ${hkd(day[i]![1])} to stablecoin at par`, o)),
         check('funds in transit rise with each conversion, against the buffer', inTransit === total, `${hkd(inTransit)} of ${hkd(total)}`),
         check("the custodian's confirmation of the funds restores the buffer", restored === before && confirmedFirst, `${hkd(restored)} of ${hkd(before)}`),
-        ...redeemed.map((o, i) => allowed(`${STABLECOIN_DAY[i]![0]} redeems ${hkd(STABLECOIN_DAY[i]![1])} at par`, o)),
+        ...redeemed.map((o, i) => allowed(`${day[i]![0]} redeems ${hkd(day[i]![1])} at par`, o)),
         check('each redemption is credited to the deposit account at once', credited.every(Boolean)),
         check('funds due back from the reserve rise with the redemptions', due === total, hkd(due)),
         check('the custodian returns them as the next day closes, no more than was burned', returned === total && (await ledgerBalance(bank, Ledger.DueFromReserve)) === 0n, `${hkd(returned)} of ${hkd(total)}`),
@@ -1189,7 +1190,9 @@ export const presets: Preset[] = [
     async run(ctx) {
       const { bank, custodian } = ctx
       await readyReserve(ctx)
-      for (const [name, amount] of SURGE) await convertToStablecoin(bank, name, amount)
+      // Carol always converts, as the hold reaches her stablecoin; the others as their balances allow.
+      const surge = [SURGE[0]!, ...(await affordable(bank, SURGE.slice(1)))]
+      for (const [name, amount] of surge) await convertToStablecoin(bank, name, amount)
       await confirmReserve(ctx)
       // Support freezes Carol's money while a stolen phone is looked into, reaching past her deposits to her stablecoin.
       const carol = await stablecoinOf(bank, 'Carol')
@@ -1203,7 +1206,7 @@ export const presets: Preset[] = [
       ])
       // Every holder redeems all they hold at once.
       const redemptions: { name: string; amount: bigint; outcome: Outcome }[] = []
-      for (const [name] of SURGE) {
+      for (const [name] of surge) {
         const amount = await stablecoinOf(bank, name)
         redemptions.push({ name, amount, outcome: await redeemStablecoin(bank, name, amount) })
       }
@@ -1229,7 +1232,7 @@ export const presets: Preset[] = [
       const frozen = redemptions.find((r) => r.name === 'Carol')!.outcome
       return [
         allowed('support places a hold on Carol, reaching her stablecoin', held),
-        check('every other holder redeems at par, in one transaction each', paid.length === SURGE.length - 1 && atPar),
+        check('every other holder redeems at par, in one transaction each', paid.length === surge.length - 1 && atPar),
         refusedWith("the frozen holder's redemption is held, naming the freeze", frozen, 'ERC20InsufficientUnfrozenBalance'),
         check('stablecoin outstanding falls by what was redeemed', supplyBefore - supplyAfter === total, hkd(supplyBefore - supplyAfter)),
         check('deposits rise at once by the same', depositsAfter - depositsBefore === total),
@@ -1246,18 +1249,27 @@ export const presets: Preset[] = [
 ]
 
 // The stablecoin day's conversions, each redeemed later the same day.
+// The first two whose unfrozen balance covers it convert, as earlier presets may have spent or held some.
 const STABLECOIN_DAY: [string, bigint][] = [
   ['Dave', 20_000n * HKD],
   ['Bob', 5_000n * HKD],
+  ['Alice', 5_000n * HKD],
+  ['Carol', 5_000n * HKD],
 ]
 // Alice's conversion that meets the full buffer, and the holders who redeem at once in the surge.
 const SMALL_CONVERSION = 1_000n * HKD
 const SURGE: [string, bigint][] = [
+  ['Carol', 5_000n * HKD],
   ['Alice', 10_000n * HKD],
   ['Bob', 10_000n * HKD],
-  ['Carol', 5_000n * HKD],
   ['other customers', 150_000n * HKD],
 ]
+
+// Those of `list` whose unfrozen balance covers their amount, at most `count` of them.
+async function affordable(bank: Bank, list: [string, bigint][], count = list.length): Promise<[string, bigint][]> {
+  const available = await Promise.all(list.map(([name]) => availableOf(bank, name)))
+  return list.filter(([, amount], i) => available[i]! >= amount).slice(0, count)
+}
 
 // Settlement, cash and securities: what the liquidity ratio counts.
 async function liquid(bank: Bank): Promise<bigint> {
