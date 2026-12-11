@@ -179,11 +179,12 @@ export async function closeDay(ctx: Context): Promise<Outcome> {
   return statement
 }
 
-// The custodian confirms the reserve it holds as of now, relayed a minute on, as a statement must be dated
-// before the block that accepts it; nothing while it is silent.
+// The custodian confirms the reserve it holds as of the latest block, relayed a second on, as a statement must
+// be dated before the block that accepts it and the local chain may give that block the same time; nothing
+// while it is silent. A longer wait would age the confirmation, which on Base Sepolia goes stale in ten minutes.
 async function confirmReserve(ctx: Context): Promise<Outcome | undefined> {
   const asOf = await ctx.bank.now()
-  await advance(ctx.bank.chain, 60n)
+  await advance(ctx.bank.chain, 1n)
   return ctx.custodian.reserveStatement(asOf)
 }
 
@@ -1220,6 +1221,7 @@ export const presets: Preset[] = [
       ])
       const atPar = paid.every((r) => emitted(r.outcome, 'Redeemed') && emitted(r.outcome, 'EntryPosted'))
       // A return of more than was burned is refused.
+      if (!paid.length) throw new Error('No holder could redeem, so the surge has nothing to test')
       const first = paid[0]!.outcome
       const over = await custodian.returnReleased(eventArg<Hex>(first, 'Redeemed', 'ref'), paid[0]!.amount + 1n)
       const mark = lastSeq(bank)
